@@ -1,0 +1,126 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HEIC to JPEG Converter</title>
+<style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0f1115;color:#f2f4f8}main{max-width:860px;margin:auto;padding:32px 18px}h1{margin:0 0 8px}.sub{color:#aeb6c2}#drop{border:2px dashed #4b5568;border-radius:18px;padding:46px 20px;text-align:center;background:#171b22;cursor:pointer}#drop.over{border-color:#7dd3fc;background:#1c2733}button,input{font:inherit}button{background:#38bdf8;border:0;border-radius:10px;padding:11px 18px;font-weight:700;cursor:pointer}button:disabled{opacity:.45}.row{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:18px 0}.item{background:#171b22;border:1px solid #2a303b;border-radius:14px;padding:14px;margin:12px 0;display:flex;gap:14px;align-items:center}.item img{width:84px;height:84px;object-fit:cover;border-radius:10px;background:#222}.meta{flex:1;min-width:180px;word-break:break-all}.small{color:#aeb6c2;font-size:14px}a{color:#7dd3fc}.bar{height:10px;background:#242a35;border-radius:99px;overflow:hidden;margin:8px 0}.bar>i{display:block;height:100%;width:0;background:#38bdf8;transition:width .15s}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0}.stat{background:#171b22;border:1px solid #2a303b;border-radius:12px;padding:12px}.stat b{display:block;font-size:20px}.stat span{color:#aeb6c2;font-size:13px}</style></head>
+<body><main><h1>HEIC to JPEG</h1><p class="sub">Convert HEIC / HEIF photos to JPEG in your browser. Conversion runs in your browser first. If your HEIC format is not supported there (HDR/gain-map), the file is uploaded to the server as fallback, with real upload speed and ETA shown. Original resolution is preserved.</p>
+<div id="drop"><strong>Drop HEIC files here</strong><br><span class="small">or click to choose multiple files</span><input id="file" type="file" accept=".heic,.heif,image/heic,image/heif" multiple hidden></div>
+<div class="stats">
+<div class="stat"><b id="stTotal">0 MB</b><span>Total size</span></div>
+<div class="stat"><b id="stSpeed">-</b><span>Processing speed</span></div>
+<div class="stat"><b id="stElapsed">0.0s</b><span>Elapsed</span></div>
+<div class="stat"><b id="stEta">-</b><span>Estimated wait</span></div>
+</div>
+<div class="bar"><i id="globalBar"></i></div><div id="globalText" class="small">Waiting for files</div>
+<div class="row"><label>JPEG quality <input id="quality" type="range" min="50" max="100" value="92"> <b id="qv">92%</b></label><button id="convert" disabled>Convert</button><button id="all" disabled>Download all ZIP</button><span id="status" class="small"></span></div>
+<div id="list"></div><p class="small">Tip: quality 92 is a good balance. Use 100 for maximum quality, larger file size.</p></main>
+<script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const drop=$('drop'),file=$('file'),list=$('list'),convertBtn=$('convert'),allBtn=$('all'),statusEl=$('status'),quality=$('quality'),qv=$('qv');
+let files=[],results=[],states=[],timer=null,queueStart=0,completedBytes=0,avgSpeed=1.5*1048576; // initial guess 1.5 MB/s, replaced by measured speed
+quality.oninput=()=>qv.textContent=quality.value+'%';
+drop.onclick=()=>file.click();
+['dragover','dragenter'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.add('over')}));
+['dragleave','drop'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.remove('over')}));
+drop.addEventListener('drop',ev=>add(ev.dataTransfer.files));
+file.onchange=()=>add(file.files);
+function fmt(n){return n>1048576?(n/1048576).toFixed(2)+' MB':Math.round(n/1024)+' KB'}
+function fmtSpeed(bps){return bps>0?(bps/1048576).toFixed(2)+' MB/s':'-'}
+function fmtSec(s){if(!isFinite(s)||s<0)return '-';if(s<60)return s.toFixed(1)+'s';return Math.floor(s/60)+'m '+Math.ceil(s%60)+'s'}
+function totalBytes(){return files.reduce((a,f)=>a+f.size,0)}
+function add(fl){files=[...fl].filter(f=>/\.(heic|heif)$/i.test(f.name)||/heic|heif/.test(f.type));results=[];states=files.map(()=>({status:'Waiting',pct:0,elapsed:0,eta:null,speed:0}));completedBytes=0;render();updateGlobal(0);convertBtn.disabled=!files.length;allBtn.disabled=true;statusEl.textContent=files.length?files.length+' file(s) selected, estimated wait about '+fmtSec(totalBytes()/avgSpeed):'No HEIC files found';}
+function render(){list.innerHTML=files.map((f,i)=>{const r=results[i],s=states[i]||{};return `<div class="item">${r?`<img src="${r.url}">`:''}<div class="meta"><b>${f.name}</b><div class="small">${fmt(f.size)}${r?' → '+r.name+' · '+fmt(r.blob.size):''}</div><div class="bar"><i style="width:${s.pct||0}%"></i></div><div class="small">${s.status||''}${s.elapsed?' · elapsed '+fmtSec(s.elapsed):''}${s.speed?' · '+fmtSpeed(s.speed):''}${s.eta!=null&&s.status!=='Done'?' · ETA '+fmtSec(s.eta):''}</div></div>${r?`<a href="${r.url}" download="${r.name}"><button>Download JPG</button></a>`:''}</div>`}).join('')}
+function updateGlobal(currentEstBytes=0){
+ const total=totalBytes(),done=Math.min(total,completedBytes+currentEstBytes),pct=total?done/total*100:0;
+ $('globalBar').style.width=pct+'%';
+ $('stTotal').textContent=fmt(total);
+ const elapsed=queueStart?(performance.now()-queueStart)/1000:0;
+ $('stElapsed').textContent=fmtSec(elapsed);
+ const speed=elapsed>0&&completedBytes>0?completedBytes/elapsed:(queueStart?avgSpeed:0);
+ $('stSpeed').textContent=queueStart?fmtSpeed(speed):'-';
+ const remaining=Math.max(0,total-done),eta=queueStart&&speed>0?remaining/speed:(total?total/avgSpeed:null);
+ $('stEta').textContent=eta==null?'-':fmtSec(eta);
+ $('globalText').textContent=files.length?`${pct.toFixed(0)}% · ${fmt(done)} / ${fmt(total)} · speed ${fmtSpeed(speed||avgSpeed)} · elapsed ${fmtSec(elapsed)} · wait about ${fmtSec(eta)}`:'Waiting for files';
+}
+
+function serverConvert(f,buf,onprog){
+ return new Promise((resolve,reject)=>{
+  const xhr=new XMLHttpRequest(),t0=performance.now();
+  xhr.open('POST','/heic-to-jpeg/api/convert?quality='+quality.value);
+  xhr.responseType='blob';
+  xhr.upload.onprogress=e=>{if(e.lengthComputable)onprog(e.loaded,e.total,(performance.now()-t0)/1000)};
+  xhr.onload=()=>{if(xhr.status===200)resolve(xhr.response);else xhr.response.text().then(t=>reject(new Error('server '+xhr.status+': '+t)))};
+  xhr.onerror=()=>reject(new Error('server upload failed'));
+  xhr.send(new Blob([buf],{type:'image/heic'}));
+ });
+}
+convertBtn.onclick=async()=>{
+ convertBtn.disabled=true;allBtn.disabled=true;results=[];completedBytes=0;queueStart=performance.now();
+ states=files.map(()=>({status:'Waiting',pct:0,elapsed:0,eta:null,speed:0}));render();
+ for(let i=0;i<files.length;i++){
+  const f=files[i],start=performance.now();let phase='Reading';
+  states[i]={status:'Reading 0%',pct:0,elapsed:0,eta:f.size/avgSpeed,speed:0};render();
+  timer=setInterval(()=>{
+   const el=(performance.now()-start)/1000,estDur=Math.max(.2,f.size/avgSpeed),frac=Math.min(.95,el/estDur);
+   states[i]={status:phase+' '+Math.round(frac*100)+'%',pct:frac*100,elapsed:el,eta:Math.max(0,estDur-el),speed:avgSpeed};
+   render();updateGlobal(frac*f.size);
+  },120);
+  statusEl.textContent=`Converting ${i+1}/${files.length}: ${f.name} · ${fmt(f.size)} · ETA about ${fmtSec(f.size/avgSpeed)}`;
+  try{
+   const readStart=performance.now(),buf=await f.arrayBuffer(),readSec=Math.max(.001,(performance.now()-readStart)/1000),readSpeed=f.size/readSec;
+   phase='Converting';
+   let out;
+   try{
+     out=await heic2any({blob:new Blob([buf],{type:f.type||'image/heic'}),toType:'image/jpeg',quality:quality.value/100});
+     if(Array.isArray(out))out=out[0];
+   }catch(clientErr){
+     phase='Uploading to server';
+     statusEl.textContent='Browser decoder failed ('+clientErr.message+'), uploading to server: '+f.name;
+     out=await serverConvert(f,buf,(loaded,total,sec)=>{
+       const sp=sec>0?loaded/sec:0, eta=sp>0?(total-loaded)/sp:0;
+       states[i]={status:'Uploading '+Math.round(loaded/total*100)+'%',pct:loaded/total*100,elapsed:(performance.now()-start)/1000,eta,speed:sp};
+       render();updateGlobal(loaded);
+     });
+     phase='Converting on server';
+   }
+   const name=f.name.replace(/\.(heic|heif)$/i,'')+'.jpg';
+   results[i]={blob:out,url:URL.createObjectURL(out),name};
+   const sec=Math.max(.001,(performance.now()-start)/1000),speed=f.size/sec;
+   completedBytes+=f.size;avgSpeed=completedBytes/((performance.now()-queueStart)/1000);
+   states[i]={status:'Done',pct:100,elapsed:sec,eta:0,speed};
+   statusEl.textContent=`Done ${i+1}/${files.length}: ${f.name} in ${fmtSec(sec)} · read ${fmtSpeed(readSpeed)} · processing ${fmtSpeed(speed)}`;
+  }catch(e){
+   const sec=(performance.now()-start)/1000;completedBytes+=f.size;
+   states[i]={status:'Failed: '+e.message,pct:100,elapsed:sec,eta:0,speed:0};results[i]=null;
+  }
+  clearInterval(timer);render();updateGlobal(0);
+ }
+ const totalSec=(performance.now()-queueStart)/1000;
+ statusEl.textContent=`Done all in ${fmtSec(totalSec)} · average speed ${fmtSpeed(totalBytes()/totalSec)}`;
+ $('stEta').textContent='0.0s';allBtn.disabled=!results.some(Boolean);convertBtn.disabled=false;
+};
+allBtn.onclick=async()=>{
+ const done=results.filter(Boolean);
+ if(!done.length)return;
+ allBtn.disabled=true;
+ try{
+  const zip=new JSZip(),seen={};
+  done.forEach(r=>{
+   let name=r.name;
+   if(seen[name]){const n=++seen[name];name=name.replace(/\.jpg$/i,' ('+n+').jpg')}else seen[name]=1;
+   zip.file(name,r.blob);
+  });
+  const t0=performance.now();
+  const blob=await zip.generateAsync({type:'blob',compression:'STORE'},meta=>{
+   const sec=(performance.now()-t0)/1000,eta=meta.percent>0?sec*(100-meta.percent)/meta.percent:0;
+   statusEl.textContent=`Zipping ${done.length} JPGs: ${meta.percent.toFixed(0)}% · elapsed ${fmtSec(sec)} · ETA ${fmtSec(eta)}`;
+   $('globalBar').style.width=meta.percent+'%';
+   $('globalText').textContent=`Creating one ZIP file, no download spam · ${meta.percent.toFixed(0)}%`;
+  });
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download='heic-to-jpeg.zip';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+  statusEl.textContent=`Downloaded one ZIP: heic-to-jpeg.zip · ${done.length} JPGs · ${fmt(blob.size)}`;
+ }catch(e){statusEl.textContent='ZIP failed: '+e.message}
+ allBtn.disabled=false;
+};
+</script></body></html>
