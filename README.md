@@ -1,6 +1,6 @@
 # HEIC to JPEG Web App
 
-Private web app that converts HEIC / HEIF photos to JPEG.
+Web app that converts HEIC / HEIF photos to JPEG.
 
 ## Features
 
